@@ -19,7 +19,10 @@ body.portrait #vid{transform:translate(-50%,-50%) scaleX(-1)}
 .lbl{position:absolute;white-space:nowrap;transform:translateY(-50%);text-shadow:0 1px 6px #000,0 0 14px currentColor;font:700 14px Tajawal;color:#e2f0ff}
 .lbl i{display:block;font:400 10.5px Tajawal;color:#9fb9d6;font-style:normal}
 .lbl.bone{color:#cfe8ff}.lbl.muscle{color:#ff8fa3}.lbl.eye{color:#6fd3ff}
-#panel{position:fixed;top:12px;right:12px;width:238px;max-height:calc(100vh - 24px);overflow:auto;background:rgba(13,20,36,.88);border:1px solid var(--line);border-radius:8px;padding:12px 14px;font-size:14px;line-height:1.9;backdrop-filter:blur(6px);z-index:3}
+#panel{position:fixed;top:48px;right:12px;width:238px;max-height:calc(100vh - 60px);overflow:auto;background:rgba(13,20,36,.92);border:1px solid var(--line);border-radius:8px;padding:12px 14px;font-size:14px;line-height:1.9;backdrop-filter:blur(6px);z-index:4;display:none}
+#panel.open{display:block}
+#gear{position:fixed;top:10px;right:10px;width:34px;height:34px;border-radius:50%;border:1px solid var(--line);background:rgba(13,20,36,.92);color:var(--tx);font-size:18px;line-height:1;cursor:pointer;z-index:5}
+#diag{position:fixed;bottom:8px;left:10px;max-width:72vw;font-size:11px;line-height:1.4;color:#cfe8ff;background:rgba(2,5,12,.6);padding:3px 7px;border-radius:5px;pointer-events:none;z-index:3;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #panel h1{font-size:17px;margin:0 0 4px}
 #panel label{display:flex;align-items:center;gap:8px;cursor:pointer}
 #panel select,#panel input[type=range]{width:100%}
@@ -32,7 +35,7 @@ body.portrait #vid{transform:translate(-50%,-50%) scaleX(-1)}
 #msg{font-size:16px;max-width:520px;line-height:1.85}
 .err{color:#ff9a8a}
 #foot{position:fixed;bottom:8px;right:12px;font-size:11px;color:rgba(170,195,230,.65);pointer-events:none;z-index:3}
-@media(max-width:620px){#panel{width:190px;font-size:12px;top:8px;right:8px}.lbl{font-size:12px}}
+@media(max-width:620px){#panel{width:190px;font-size:12px;top:46px;right:8px}.lbl{font-size:12px}#diag{max-width:66vw;font-size:10px}}
 </style>
 <script type="importmap">
 {"imports":{
@@ -47,6 +50,8 @@ body.portrait #vid{transform:translate(-50%,-50%) scaleX(-1)}
 <canvas id="pts"></canvas>
 <svg id="lines"></svg>
 <div id="labels"></div>
+<button id="gear" aria-label="إعدادات">⚙️</button>
+<div id="diag">جارٍ التهيئة…</div>
 <div id="panel">
   <h1>التحكم</h1>
   <label><input type="checkbox" id="cM" checked> إظهار العظام</label>
@@ -176,7 +181,7 @@ function xrayMat(color,opacity,bone=true,rim){
   fragmentShader:`uniform vec3 uColor;uniform vec3 uRim;uniform float uOpacity;uniform float uPow;uniform float uGain;varying vec3 vN;varying vec3 vV;
    void main(){float f=pow(1.0-abs(dot(normalize(vN),normalize(vV))),uPow);
    vec3 c=mix(uColor*.78,uRim,f)*uGain;
-   gl_FragColor=vec4(min(c,vec3(.92)),uOpacity*(.62+.38*f));}`,
+   gl_FragColor=vec4(min(c,vec3(.92)),uOpacity*(.76+.24*f));}`,
   transparent:true,blending:THREE.NormalBlending,depthWrite:false,side:THREE.DoubleSide
  });
  xrayMatsAll.push(m);return m;
@@ -315,6 +320,44 @@ const hx=[new Float32Array(42),new Float32Array(42)];
 let fl=null,hl=null,faceFound=false,faceInit=false,hv=[false,false],hp=[0,0];
 let pres=0,jawSm=0,lastT=-1,tick=0,fc=0,fps=0,fpsT=performance.now(),alt=false;
 let qBase=null,qSm=new THREE.Quaternion(),hasQ=false;
+let handInit=false,handDelegate='—',handErr='',handFrames=0,handLm=0,handZero=0,handSwitching=false,detT=0;
+let faceErr='',handFails=0;
+const VISION_WASM='https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm';
+const HAND_MODEL='https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task';
+const FACE_MODEL='https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task';
+let vision=null,HandLM=null;
+const det=document.createElement('canvas'),dtx=det.getContext('2d');
+const errText=e=>(e&&(e.message||String(e)))||String(e);
+
+/* الكشف يتم على الفيديو الأصلي (بدون قلب CSS) بدقة مخفّضة لتسريع iPhone */
+function drawDetectionFrame(){
+ const vw=video.videoWidth||640,vh=video.videoHeight||480;
+ const s=Math.min(1,640/Math.max(vw,vh));
+ const w=Math.max(2,Math.round(vw*s)),h=Math.max(2,Math.round(vh*s));
+ if(det.width!==w||det.height!==h){det.width=w;det.height=h;}
+ dtx.drawImage(video,0,0,w,h);
+}
+function buildHand(delegate){
+ return HandLM.createFromOptions(vision,{baseOptions:{modelAssetPath:HAND_MODEL,delegate},runningMode:'VIDEO',numHands:2,
+  minHandDetectionConfidence:.3,minHandPresenceConfidence:.3,minTrackingConfidence:.3});
+}
+async function switchHandToCPU(reason){
+ if(handDelegate!=='GPU'||handSwitching||!HandLM)return;
+ handSwitching=true;
+ console.warn('[hand] GPU فشل ('+reason+') → التحويل إلى CPU');
+ try{
+  const old=hl,next=await buildHand('CPU');
+  hl=next;handDelegate='CPU';handInit=true;handErr='GPU→CPU: '+reason;handFails=0;handZero=0;
+  try{old&&old.close();}catch(e){}
+  console.log('[hand] CPU جاهز بعد التحويل');
+ }catch(e){handInit=false;handErr='فشل CPU: '+errText(e);console.error('[hand] CPU فشل',e);}
+ finally{handSwitching=false;setDiag();}
+}
+function setDiag(){
+ const h=hl?`${handDelegate} · landmarks ${handLm} · إطارات ${handFrames}`:'غير مُنشأ';
+ $('diag').textContent=`يد: ${handInit?'جاهز':'فاشل'} | ${h}${handErr?' | '+handErr.slice(0,70):''}${faceErr?' | '+faceErr.slice(0,50):''}`;
+ $('chip').textContent=`وجه ${faceFound?'مُتتبَّع':'غير موجود'} · يد ${hv[0]||hv[1]?'مُتتبَّعة':'غير موجودة'} · ${fps} إطار/ث · نقاط اليد ${handLm}`;
+}
 
 function updateFace(r){
  const f=r.faceLandmarks&&r.faceLandmarks[0];
@@ -388,9 +431,17 @@ function project(local){
  tmpV.copy(local).applyMatrix4(skullGroup.matrixWorld).project(camera);
  return {x:(tmpV.x*.5+.5)*(cv.clientWidth||innerWidth),y:(-tmpV.y*.5+.5)*(cv.clientHeight||innerHeight)};
 }
+/* حدود الوجه على الشاشة (بعد المرآة) لتقريب التسميات من حافة الوجه لا حافة الشاشة */
+const FACE_BOX_IDX=[10,338,297,332,284,251,389,356,454,323,361,93,288,58,132,307,291,375,308,324,318,234,152,1];
+function faceBox(){
+ const VW=cv.clientWidth||innerWidth;
+ if(!faceInit)return {l:VW*.36,r:VW*.64,c:VW*.5};
+ let l=1e9,r=-1e9;
+ for(const i of FACE_BOX_IDX){const p=mp2screen(px[2*i],px[2*i+1]);l=Math.min(l,p.x);r=Math.max(r,p.x);}
+ return {l,r,c:(l+r)/2};
+}
 function drawLabels(){
  const VW=cv.clientWidth||innerWidth,VH=cv.clientHeight||innerHeight;
- let n=0;
  const items=[];
  if($('cN').checked&&$('cM').checked&&skullReady&&pres>.2)
   for(const s of SKULL_LABELS)items.push({s,pt:project(s.p())});
@@ -406,34 +457,50 @@ function drawLabels(){
    break;
   }
  }
+ const shown=items.slice(0,pool.length),fb=faceBox();
+ const margin=8,gap=12,lineMax=VW*.2,rowH=VW<620?32:38;
+ /* الجهة من موقع النقطة نفسها: لا تسمية جهة تعبر الوجه إلى الجهة الأخرى */
+ shown.forEach((o,i)=>{
+  o.side=o.pt.x>fb.c+6?'r':(o.pt.x<fb.c-6?'l':o.s.side);
+  const d=pool[i].d;
+  d.className='lbl '+(o.s.kind||'bone');d.style.display='block';
+  d.querySelector('span').textContent=o.s.ar;d.querySelector('i').textContent=o.s.en;
+  o.w=d.offsetWidth;
+ });
  const cols={r:[],l:[]};
- for(const it of items)cols[it.s.side].push(it);
- const out=[];
+ for(const o of shown)cols[o.side].push(o);
  for(const side of ['r','l']){
   const arr=cols[side].sort((a,b)=>a.pt.y-b.pt.y);
-  let y=70;
-  for(const it of arr){it.ly=Math.max(it.pt.y,y);y=it.ly+42;}
-  const over=y-42-(VH-60);
-  if(over>0)for(const it of arr)it.ly-=over;
-  for(let i=0;i<arr.length;i++){arr[i].ly=Math.max(70+i*42,arr[i].ly);out.push(arr[i]);}
+  let y=rowH;
+  for(const o of arr){o.ly=clamp(Math.max(o.pt.y,y),rowH,VH-rowH);y=o.ly+rowH;}
+  const over=arr.length?arr[arr.length-1].ly-(VH-rowH):0;
+  if(over>0)for(const o of arr)o.ly=Math.max(rowH,o.ly-over);
+  const edge=side==='r'?fb.r+gap:fb.l-gap;
+  for(const o of arr){
+   if(side==='r'){
+    let x=clamp(edge,margin,VW-o.w-margin);
+    x=clamp(x,o.pt.x+6,o.pt.x+lineMax);
+    o.lx=clamp(x,margin,VW-o.w-margin);o.ax=o.lx-3;
+   }else{
+    let xr=clamp(edge,o.w+margin,VW-margin);
+    xr=clamp(xr,o.pt.x-lineMax,o.pt.x-6);
+    xr=clamp(xr,o.w+margin,VW-margin);
+    o.lx=xr-o.w;o.ax=xr+3;
+   }
+  }
  }
- for(const o of out){
-  if(n>=pool.length)break;
-  const {d,l,c}=pool[n++],kind=o.s.kind||'bone',col=LBL_COLORS[kind]||LBL_COLORS.bone;
-  d.className='lbl '+kind;
-  d.style.display='block';l.style.display='block';c.style.display='block';
-  d.querySelector('span').textContent=o.s.ar;d.querySelector('i').textContent=o.s.en;
-  const right=o.s.side==='r';
-  d.style.right=right?(VW-18)+'px':'auto';
-  d.style.left=right?'auto':'18px';
-  d.style.textAlign=right?'right':'left';
-  d.style.top=o.ly+'px';
+ shown.forEach((o,i)=>{
+  const {d,l,c}=pool[i],col=LBL_COLORS[o.s.kind||'bone']||LBL_COLORS.bone;
+  d.style.left=o.lx+'px';d.style.right='auto';
+  d.style.textAlign=o.side==='r'?'right':'left';d.style.top=o.ly+'px';
+  l.style.display='block';c.style.display='block';
+  const qx=clamp(o.pt.x,0,VW),qy=clamp(o.pt.y,0,VH);
   l.setAttribute('stroke',col);
-  l.setAttribute('x1',o.pt.x.toFixed(1));l.setAttribute('y1',o.pt.y.toFixed(1));
-  l.setAttribute('x2',(right?VW-18:18)+(right?-2:2));l.setAttribute('y2',o.ly.toFixed(1));
-  c.setAttribute('fill',col);c.setAttribute('cx',o.pt.x.toFixed(1));c.setAttribute('cy',o.pt.y.toFixed(1));
- }
- for(;n<pool.length;n++){pool[n].d.style.display='none';pool[n].l.style.display='none';pool[n].c.style.display='none';}
+  l.setAttribute('x1',qx.toFixed(1));l.setAttribute('y1',qy.toFixed(1));
+  l.setAttribute('x2',o.ax.toFixed(1));l.setAttribute('y2',o.ly.toFixed(1));
+  c.setAttribute('fill',col);c.setAttribute('cx',qx.toFixed(1));c.setAttribute('cy',qy.toFixed(1));
+ });
+ for(let i=shown.length;i<pool.length;i++){pool[i].d.style.display='none';pool[i].l.style.display='none';pool[i].c.style.display='none';}
 }
 
 /* ---------- Per-frame model transforms ---------- */
@@ -458,10 +525,10 @@ function updateSkull(){
  jawSm+=((bs.jawOpen||0)-jawSm)*.25;
  if(jawNode)jawNode.rotation.x=jawSm*.42;
  const x=$('look').value==='x';
- const op=pres*(x?.55:.45);
+ const op=pres*(x?.92:.82);
  for(const m of skullMats)m.uniforms.uOpacity.value=op;
- if(brain)brain.material.uniforms.uOpacity.value=pres*(x?.5:.42);
- if(eyeOrgans)eyeOrgans.traverse(o=>{if(o.material&&o.material.uniforms)o.material.uniforms.uOpacity.value=pres*(x?.55:.48);});
+ if(brain)brain.material.uniforms.uOpacity.value=pres*(x?.66:.56);
+ if(eyeOrgans)eyeOrgans.traverse(o=>{if(o.material&&o.material.uniforms)o.material.uniforms.uOpacity.value=pres*(x?.9:.78);});
 }
 function updateHand(h,k){
  const a=hx[k];
@@ -476,16 +543,38 @@ function updateHand(h,k){
   const s=clamp(d.length()/b.L,.0001,50);
   b.mesh.scale.set(s*HAND_THICK,s,s*HAND_THICK);
  }
- const op=hp[k]*($('look').value==='x'?.5:.42);
+ const op=hp[k]*($('look').value==='x'?.85:.72);
  for(const m of h.mats)m.uniforms.uOpacity.value=op;
 }
 
 /* ---------- Main loop ---------- */
 function loop(){
  if(video.readyState>=2&&video.currentTime!==lastT){
-  lastT=video.currentTime;tick++;const tt=performance.now();
-  if(!alt||tick%2===0){try{updateFace(fl.detectForVideo(video,tt));}catch(e){}}
-  if(hl&&(!alt||tick%2===1)){try{updateHands(hl.detectForVideo(video,tt+1));}catch(e){}}
+  lastT=video.currentTime;tick++;
+  detT=Math.max(detT+1,Math.round(performance.now())); // طوابع زمنية متزايدة دائماً
+  drawDetectionFrame();
+  /* كشف الوجه مستقل تماماً: أي استثناء هنا لا يوقف كشف اليد */
+  if(fl&&(!alt||tick%2===0)){
+   try{updateFace(fl.detectForVideo(det,detT));faceErr='';}
+   catch(e){faceErr=errText(e);console.error('[face] detect',e);}
+  }
+  /* كشف اليد في كل إطار، بغض النظر عن حالة الوجه */
+  if(hl&&!handSwitching){
+   try{
+    const r=hl.detectForVideo(det,detT);
+    handFrames++;handFails=0;
+    handLm=(r.landmarks||[]).length;
+    handZero=handLm?0:handZero+1;
+    console.log('[hand] frame',handFrames,'delegate',handDelegate,'landmarks',handLm);
+    if(handLm===0&&handZero%30===0)console.warn('[hand] landmarks=0 منذ',handZero,'إطار — تأكد من ظهور اليد كاملة للكاميرا');
+    updateHands(r);
+    if(handDelegate==='GPU'&&handZero===90)switchHandToCPU('90 إطار بدون landmarks');
+   }catch(e){
+    handFrames++;handFails++;handErr=errText(e);handLm=0;
+    console.error('[hand] detect فشل',e);
+    if(handFails>=3&&handDelegate==='GPU')switchHandToCPU(handErr);
+   }
+  }
  }
  pres=clamp(pres+(faceFound?.09:-.1),0,1);
  for(let k=0;k<2;k++){
@@ -505,7 +594,7 @@ function loop(){
  composer.render();
  fc++;const t=performance.now();
  if(t-fpsT>1000){fps=Math.round(fc*1000/(t-fpsT));if(fps>0&&fps<20)alt=true;fc=0;fpsT=t;}
- $('chip').textContent=`وجه ${faceFound?'مُتتبَّع':'غير موجود'} · يد ${hv[0]||hv[1]?'مُتتبَّعة':'غير موجودة'} · ${fps} إطار/ث`;
+ setDiag();
  requestAnimationFrame(loop);
 }
 
@@ -515,12 +604,24 @@ $('go').onclick=async()=>{
  try{
   await document.fonts.load('700 22px Tajawal');
   const {FilesetResolver,FaceLandmarker,HandLandmarker}=await import('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs');
-  const vision=await FilesetResolver.forVisionTasks('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm');
-  const mk=d=>FaceLandmarker.createFromOptions(vision,{baseOptions:{modelAssetPath:'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task',delegate:d},
+  HandLM=HandLandmarker;
+  vision=await FilesetResolver.forVisionTasks(VISION_WASM);
+  const mk=d=>FaceLandmarker.createFromOptions(vision,{baseOptions:{modelAssetPath:FACE_MODEL,delegate:d},
    runningMode:'VIDEO',numFaces:1,refineLandmarks:true,outputFaceBlendshapes:true,outputFacialTransformationMatrixes:true,minFaceDetectionConfidence:.5,minFacePresenceConfidence:.5,minTrackingConfidence:.5});
-  try{fl=await mk('GPU');}catch(e){fl=await mk('CPU');}
-  const mh=d=>HandLandmarker.createFromOptions(vision,{baseOptions:{modelAssetPath:'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task',delegate:d},runningMode:'VIDEO',numHands:2,minHandDetectionConfidence:.6,minHandPresenceConfidence:.6,minTrackingConfidence:.5});
-  try{hl=await mh('GPU');}catch(e){try{hl=await mh('CPU');}catch(e2){hl=null;}}
+  /* فشل كاشف الوجه لا يمنع تشغيل كاشف اليد */
+  try{fl=await mk('GPU');console.log('[face] created GPU');}
+  catch(e1){
+   console.warn('[face] GPU فشل، المحاولة بـ CPU',e1);
+   try{fl=await mk('CPU');console.log('[face] created CPU');}
+   catch(e2){fl=null;faceErr='فشل كاشف الوجه: '+errText(e2);console.error('[face] creation failed',e2);}
+  }
+  try{hl=await buildHand('GPU');handDelegate='GPU';handInit=true;console.log('[hand] created GPU · numHands=2 · thresholds=0.3');}
+  catch(e1){
+   console.warn('[hand] GPU فشل، المحاولة بـ CPU',e1);
+   try{hl=await buildHand('CPU');handDelegate='CPU';handInit=true;console.log('[hand] created CPU · numHands=2 · thresholds=0.3');}
+   catch(e2){hl=null;handInit=false;handErr='فشل إنشاء HandLandmarker: '+errText(e2);console.error('[hand] creation failed',e2);}
+  }
+  setDiag();
   $('msg').textContent='جارٍ فتح الكاميرا… اسمح بالوصول إليها.';
   const stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:'user',width:{ideal:1280},height:{ideal:720}},audio:false});
   video.srcObject=stream;
@@ -548,22 +649,28 @@ function applyBright(){for(const m of xrayMatsAll)m.uniforms.uGain.value=+$('sB'
 $('vo').oninput=applyCam;$('sG').oninput=applyGlow;$('sB').oninput=applyBright;
 applyCam();applyGlow();applyBright();
 $('look').onchange=()=>{};
+$('gear').onclick=()=>{$('panel').classList.toggle('open');$('gear').textContent=$('panel').classList.contains('open')?'✕':'⚙️';};
 
 /* إظهار نقاط MediaPipe فوق الفيديو للتحقق من التطابق */
-let showDots=false;
+let showDots=false,dotsWere=false;
 $('dots').onclick=()=>{
  showDots=!showDots;
  $('dots').textContent=showDots?'إخفاء النقاط':'إظهار النقاط';
- if(!showDots)pctx.clearRect(0,0,cv.clientWidth||innerWidth,cv.clientHeight||innerHeight);
+ if(!showDots)dotsWere=false;
 };
 function drawPoint(x,y,color,r){
  const p=mp2screen(x,y);
  pctx.beginPath();pctx.arc(p.x,p.y,r,0,Math.PI*2);pctx.fillStyle=color;pctx.fill();
 }
 function drawDots(){
+ if(!showDots){
+  if(dotsWere){pctx.clearRect(0,0,cv.clientWidth||innerWidth,cv.clientHeight||innerHeight);dotsWere=false;}
+  return;
+ }
+ dotsWere=true;
  pctx.clearRect(0,0,cv.clientWidth||innerWidth,cv.clientHeight||innerHeight);
- if(!showDots)return;
- if(faceInit)for(let i=0;i<478;i++)drawPoint(px[2*i],px[2*i+1],'rgba(130,215,255,.9)',1.6);
+ /* ربع النقاط فقط للسرعة؛ تظل ملامح الوجه واضحة */
+ if(faceInit)for(let i=0;i<478;i+=4)drawPoint(px[2*i],px[2*i+1],'rgba(130,215,255,.9)',1.6);
  for(let k=0;k<2;k++)if(hp[k]>.05)for(let i=0;i<21;i++)drawPoint(hx[k][2*i],hx[k][2*i+1],'rgba(255,143,163,.95)',2.4);
 }
 </script>
