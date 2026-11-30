@@ -9,14 +9,16 @@
 :root{--bg:#02050c;--panel:#0d1424;--line:#1d2b47;--tx:#dbe6f5;--ac:#5ab0ff;--hot:#ff7855}
 *{box-sizing:border-box}
 html,body{margin:0;height:100%;overflow:hidden;background:var(--bg);color:var(--tx);font-family:'Tajawal',sans-serif}
-#vid{position:fixed;left:-9999px;top:0;width:2px;height:2px;opacity:0;pointer-events:none}
+#vid{position:fixed;inset:0;width:100%;height:100%;object-fit:cover;transform:scaleX(-1);background:#02050c;filter:brightness(.75) contrast(1.05);z-index:0}
 #cv,#lines,#labels{position:fixed;inset:0;width:100%;height:100%}
-body.portrait #cv,body.portrait #lines,body.portrait #labels{inset:auto;left:50%;top:50%;transform:translate(-50%,-50%);width:min(100vw,56.25vh);height:min(100vh,177.78vw)}
-#lines,#labels{pointer-events:none}
+body.portrait #vid,body.portrait #cv,body.portrait #lines,body.portrait #labels{inset:auto;left:50%;top:50%;transform:translate(-50%,-50%);width:min(100vw,56.25vh);height:min(100vh,177.78vw)}
+body.portrait #vid{transform:translate(-50%,-50%) scaleX(-1)}
+#cv{z-index:1;pointer-events:none}
+#lines,#labels{pointer-events:none;z-index:2}
 #labels{overflow:hidden}
 .lbl{position:absolute;white-space:nowrap;transform:translateY(-50%);text-shadow:0 1px 6px #000,0 0 14px rgba(74,163,255,.8);font:700 14px Tajawal;color:#e2f0ff}
 .lbl i{display:block;font:400 10.5px Tajawal;color:#8fb4dd;font-style:normal}
-#panel{position:fixed;top:12px;right:12px;width:238px;max-height:calc(100vh - 24px);overflow:auto;background:rgba(13,20,36,.88);border:1px solid var(--line);border-radius:8px;padding:12px 14px;font-size:14px;line-height:1.9;backdrop-filter:blur(6px)}
+#panel{position:fixed;top:12px;right:12px;width:238px;max-height:calc(100vh - 24px);overflow:auto;background:rgba(13,20,36,.88);border:1px solid var(--line);border-radius:8px;padding:12px 14px;font-size:14px;line-height:1.9;backdrop-filter:blur(6px);z-index:3}
 #panel h1{font-size:17px;margin:0 0 4px}
 #panel label{display:flex;align-items:center;gap:8px;cursor:pointer}
 #panel select,#panel input[type=range]{width:100%}
@@ -28,7 +30,7 @@ body.portrait #cv,body.portrait #lines,body.portrait #labels{inset:auto;left:50%
 #start button:focus-visible,#panel :focus-visible{outline:2px solid var(--ac);outline-offset:2px}
 #msg{font-size:16px;max-width:520px;line-height:1.85}
 .err{color:#ff9a8a}
-#foot{position:fixed;bottom:8px;right:12px;font-size:11px;color:rgba(170,195,230,.65);pointer-events:none}
+#foot{position:fixed;bottom:8px;right:12px;font-size:11px;color:rgba(170,195,230,.65);pointer-events:none;z-index:3}
 @media(max-width:620px){#panel{width:190px;font-size:12px;top:8px;right:8px}.lbl{font-size:12px}}
 </style>
 <script type="importmap">
@@ -51,8 +53,12 @@ body.portrait #cv,body.portrait #lines,body.portrait #labels{inset:auto;left:50%
   <label><input type="checkbox" id="cP"> عمودي 9:16 (ريلز)</label>
   <div>المظهر</div>
   <select id="look"><option value="x">أشعة (أبيض-أزرق)</option><option value="c">نموذج ملوّن</option></select>
-  <div>ظهور وجهي الحقيقي</div>
-  <input type="range" id="vo" min="0" max="1" step="0.05" value="0.28">
+  <div>سطوع الكاميرا</div>
+  <input type="range" id="vo" min="0.3" max="1.4" step="0.05" value="0.75">
+  <div>توهج العظام</div>
+  <input type="range" id="sG" min="0" max="1.2" step="0.05" value="0.4">
+  <div>سطوع العظام</div>
+  <input type="range" id="sB" min="0.4" max="1.4" step="0.05" value="1">
   <div>حجم العظام</div>
   <input type="range" id="th" min="0.6" max="1.6" step="0.05" value="1">
   <button id="reset">إعادة الضبط</button>
@@ -78,34 +84,28 @@ const cv=$('cv'),video=$('vid');
 const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
 const YAX=new THREE.Vector3(0,1,0);
 
-/* ---------- Three.js basics ---------- */
-const renderer=new THREE.WebGLRenderer({canvas:cv,antialias:true,powerPreference:'high-performance'});
+/* ---------- Three.js basics: الفيديو عنصر DOM مستقل، والـ canvas شفاف ---------- */
+const renderer=new THREE.WebGLRenderer({canvas:cv,antialias:true,alpha:true,powerPreference:'high-performance'});
 renderer.setPixelRatio(Math.min(devicePixelRatio||1,2));
-renderer.setClearColor(0x02050c,1);
+renderer.setClearColor(0x000000,0);
+renderer.toneMapping=THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure=.8;
 const scene=new THREE.Scene();
 const camera=new THREE.OrthographicCamera(-1,1,1,-1,.1,100);
 camera.position.z=5;
 let aspect=1;
 const crop={cx0:0,cx1:1,cy0:0,cy1:1};
 
-const vt=new THREE.VideoTexture(video);
-vt.minFilter=THREE.LinearFilter;vt.magFilter=THREE.LinearFilter;
-vt.colorSpace=THREE.SRGBColorSpace;
-const bgMat=new THREE.ShaderMaterial({
- uniforms:{tVideo:{value:vt},uRep:{value:new THREE.Vector2(-1,1)},uOff:{value:new THREE.Vector2(1,0)},uReal:{value:+$('vo').value}},
- vertexShader:'varying vec2 vUv;void main(){vUv=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}',
- fragmentShader:`uniform sampler2D tVideo;uniform vec2 uRep;uniform vec2 uOff;uniform float uReal;varying vec2 vUv;
- void main(){vec3 c=texture2D(tVideo,uOff+vUv*uRep).rgb;float g=dot(c,vec3(.299,.587,.114));
- vec3 x=mix(vec3(.004,.015,.045),vec3(g*.42,g*.70,g*1.0),.92);
- gl_FragColor=vec4(mix(x,c,uReal),1.);}`,
- depthWrite:false
+// هدف RGBA صريح حتى تبقى شفافية الـ canvas بعد مراحل المعالجة
+const rt=new THREE.WebGLRenderTarget(1,1,{
+ type:THREE.UnsignedByteType,format:THREE.RGBAFormat,
+ minFilter:THREE.LinearFilter,magFilter:THREE.LinearFilter,
+ depthBuffer:true,stencilBuffer:false
 });
-const bg=new THREE.Mesh(new THREE.PlaneGeometry(2,2),bgMat);
-bg.position.z=-4;bg.frustumCulled=false;scene.add(bg);
-
-const composer=new EffectComposer(renderer);
+const composer=new EffectComposer(renderer,rt);
 composer.addPass(new RenderPass(scene,camera));
-const bloom=new UnrealBloomPass(new THREE.Vector2(innerWidth,innerHeight),.62,.5,.22);
+const bloom=new UnrealBloomPass(new THREE.Vector2(innerWidth,innerHeight),.4,.4,.85);
+bloom.clearColor=new THREE.Color(0x000000); // لا يملأ البلوم الخلفية بالأبيض
 composer.addPass(bloom);
 composer.addPass(new OutputPass());
 
@@ -113,16 +113,13 @@ function resize(){
  const w=cv.clientWidth||innerWidth,h=cv.clientHeight||innerHeight;aspect=w/h;
  camera.left=-aspect;camera.right=aspect;camera.top=1;camera.bottom=-1;camera.updateProjectionMatrix();
  renderer.setSize(w,h,false);composer.setSize(w,h);bloom.setSize(w,h);
- bg.scale.x=aspect;
  const vw=video.videoWidth||1280,vh=video.videoHeight||720,va=vw/vh;
  let cw=1,ch=1;if(va>aspect)cw=aspect/va;else ch=va/aspect;
  crop.cx0=(1-cw)/2;crop.cx1=crop.cx0+cw;crop.cy0=(1-ch)/2;crop.cy1=crop.cy0+ch;
- bgMat.uniforms.uRep.value.set(-cw,ch);
- bgMat.uniforms.uOff.value.set(1-crop.cx0,1-crop.cy0-ch);
 }
 addEventListener('resize',resize);resize();
 $('cP').onchange=()=>{document.body.classList.toggle('portrait',$('cP').checked);resize();};
-$('reset').onclick=()=>{$('cM').checked=$('cN').checked=$('cH').checked=true;$('cP').checked=false;document.body.classList.remove('portrait');$('look').value='x';$('vo').value=.28;$('th').value=1;bgMat.uniforms.uReal.value=.28;resize();};
+$('reset').onclick=()=>{$('cM').checked=$('cN').checked=$('cH').checked=true;$('cP').checked=false;document.body.classList.remove('portrait');$('look').value='x';$('vo').value=.75;$('sG').value=.4;$('sB').value=1;$('th').value=1;applyCam();applyGlow();applyBright();resize();};
 
 /* تحويل نقطة MediaPipe (يسار/أعلى) إلى إحداثيات العالم بعد المرآة والقصّ */
 function lm2world(x,y,out=new THREE.Vector3()){
@@ -131,19 +128,21 @@ function lm2world(x,y,out=new THREE.Vector3()){
  return out.set((u-.5)*2*aspect,(.5-v)*2,0);
 }
 
-/* ---------- X-ray shader ---------- */
+/* ---------- X-ray shader: ألوان هادئة وشفافية محكومة ---------- */
+const xrayMatsAll=[];
 function xrayMat(color,opacity,bone=true){
- return new THREE.ShaderMaterial({
-  uniforms:{uColor:{value:new THREE.Color(color)},uOpacity:{value:opacity},uPow:{value:bone?2.4:1.6}},
+ const m=new THREE.ShaderMaterial({
+  uniforms:{uColor:{value:new THREE.Color(color)},uOpacity:{value:opacity},uPow:{value:bone?1.6:1.1},uGain:{value:1}},
   vertexShader:`varying vec3 vN;varying vec3 vV;
    void main(){vec4 wp=modelMatrix*vec4(position,1.);vN=normalize(mat3(modelMatrix)*normal);
    vV=normalize(cameraPosition-wp.xyz);gl_Position=projectionMatrix*viewMatrix*wp;}`,
-  fragmentShader:`uniform vec3 uColor;uniform float uOpacity;uniform float uPow;varying vec3 vN;varying vec3 vV;
+  fragmentShader:`uniform vec3 uColor;uniform float uOpacity;uniform float uPow;uniform float uGain;varying vec3 vN;varying vec3 vV;
    void main(){float f=pow(1.0-abs(dot(normalize(vN),normalize(vV))),uPow);
-   vec3 c=mix(uColor*.48,vec3(.88,.97,1.),f);
-   gl_FragColor=vec4(c,uOpacity*(.32+.68*f));}`,
-  transparent:true,blending:THREE.AdditiveBlending,depthWrite:false,side:THREE.DoubleSide
+   vec3 c=mix(uColor*.5,vec3(.58,.68,.78),f)*uGain;
+   gl_FragColor=vec4(min(c,vec3(.7)),uOpacity*(.7+.3*f));}`,
+  transparent:true,blending:THREE.NormalBlending,depthWrite:false,side:THREE.DoubleSide
  });
+ xrayMatsAll.push(m);return m;
 }
 
 /* ---------- Skull ---------- */
@@ -369,9 +368,9 @@ function updateSkull(){
  skullGroup.quaternion.copy(qSm);
  jawSm+=((bs.jawOpen||0)-jawSm)*.25;
  if(jawNode)jawNode.rotation.x=jawSm*.42;
- const op=pres*($('look').value==='x'?.95:.6);
+ const op=pres*($('look').value==='x'?.55:.45);
  for(const m of skullMats)m.uniforms.uOpacity.value=op;
- if(brain)brain.material.uniforms.uOpacity.value=pres*($('look').value==='x'?.17:.26);
+ if(brain)brain.material.uniforms.uOpacity.value=pres*($('look').value==='x'?.2:.26);
 }
 function updateHand(h,k){
  const a=hx[k];
@@ -387,7 +386,7 @@ function updateHand(h,k){
   b.mesh.quaternion.setFromUnitVectors(YAX,d.clone().normalize());
   b.mesh.scale.setScalar(clamp(d.length()/b.L,.0001,50));
  }
- const op=hp[k]*($('look').value==='x'?.9:.55);
+ const op=hp[k]*($('look').value==='x'?.5:.42);
  for(const m of h.mats)m.uniforms.uOpacity.value=op;
 }
 
@@ -424,7 +423,16 @@ $('go').onclick=async()=>{
   const mh=d=>HandLandmarker.createFromOptions(vision,{baseOptions:{modelAssetPath:'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task',delegate:d},runningMode:'VIDEO',numHands:2,minHandDetectionConfidence:.6,minHandPresenceConfidence:.6,minTrackingConfidence:.5});
   try{hl=await mh('GPU');}catch(e){try{hl=await mh('CPU');}catch(e2){hl=null;}}
   $('msg').textContent='جارٍ فتح الكاميرا… اسمح بالوصول إليها.';
-  video.srcObject=await navigator.mediaDevices.getUserMedia({video:{facingMode:'user',width:{ideal:1280},height:{ideal:720}},audio:false});
+  const stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:'user',width:{ideal:1280},height:{ideal:720}},audio:false});
+  video.srcObject=stream;
+  try{
+   const [track]=stream.getVideoTracks();
+   const caps=track.getCapabilities&&track.getCapabilities();
+   const con={};
+   if(caps&&caps.exposureMode&&caps.exposureMode.includes('continuous'))con.exposureMode='continuous';
+   if(caps&&caps.exposureCompensation)con.exposureCompensation=clamp(-.5,caps.exposureCompensation.min,caps.exposureCompensation.max);
+   if(Object.keys(con).length)await track.applyConstraints(con);
+  }catch(e){ /* iOS قد لا يدعم التحكم بالتعريض */ }
   await video.play();resize();
   $('start').style.display='none';requestAnimationFrame(loop);
  }catch(e){
@@ -433,7 +441,13 @@ $('go').onclick=async()=>{
   $('msg').className='err';
  }
 };
-$('vo').oninput=()=>bgMat.uniforms.uReal.value=+$('vo').value;
+function applyCam(){video.style.filter='brightness('+$('vo').value+') contrast(1.05)';}
+function applyGlow(){ // القيمة 0.4 تعطي threshold=0.85؛ رفعها يخفض العتبة ليظهر التوهج فعلياً
+ const g=+$('sG').value;bloom.strength=g;bloom.threshold=clamp(.85-(g-.4)*.6,.2,.99);
+}
+function applyBright(){for(const m of xrayMatsAll)m.uniforms.uGain.value=+$('sB').value;}
+$('vo').oninput=applyCam;$('sG').oninput=applyGlow;$('sB').oninput=applyBright;
+applyCam();applyGlow();applyBright();
 $('look').onchange=()=>{};
 </script>
 </body>
