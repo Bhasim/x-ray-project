@@ -1,0 +1,255 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>مرآة الأشعة – عضلات الوجه</title>
+<link href="https://fonts.googleapis.com/css2?family=Tajawal:wght@400;700&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#060a14;--panel:#0d1424;--line:#1d2b47;--tx:#dbe6f5;--ac:#5ab0ff;--hot:#ff7855}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--tx);font-family:'Tajawal',sans-serif;display:flex;flex-wrap:wrap;gap:16px;padding:16px;min-height:100vh;align-items:flex-start;justify-content:center}
+#stagewrap{position:relative;flex:1 1 640px;display:flex;justify-content:center}
+canvas{display:block;background:#02050c;border:1px solid var(--line);border-radius:6px;height:auto}
+#panel{flex:0 0 250px;background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:14px;font-size:15px;line-height:2}
+#panel h1{font-size:18px;margin:0 0 6px}
+#panel label{display:flex;align-items:center;gap:8px}
+#panel select,#panel input[type=range]{width:100%}
+#panel select,#panel button{font:inherit;background:#13203a;color:var(--tx);border:1px solid var(--line);border-radius:4px;padding:4px 8px}
+#panel button{cursor:pointer;margin-top:8px;width:100%}
+#chip{margin-top:10px;font-size:13px;color:#8fa6c8}
+#start{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;background:rgba(2,5,12,.92);border-radius:6px;text-align:center;padding:20px}
+#start button{font:700 22px 'Tajawal';background:var(--hot);color:#160803;border:0;border-radius:8px;padding:14px 34px;cursor:pointer}
+#start button:focus-visible,#panel :focus-visible{outline:2px solid var(--ac);outline-offset:2px}
+#msg{font-size:17px;max-width:460px;line-height:1.8}
+.err{color:#ff9a8a}
+</style>
+</head>
+<body>
+<div id="stagewrap">
+  <canvas id="cv" width="1280" height="720"></canvas>
+  <div id="start">
+    <div style="font:700 28px 'Tajawal'">مرآة الأشعة: عضلات وجهك</div>
+    <div id="msg">ابتسم، حرّك حاجبيك، تكلّم، وقرّب يديك من وجهك لترى عظامها، وشاهد كل عضلة تشتغل واسمها بجانبها.<br>الكاميرا تُفتح بعد الضغط على الزر، والصورة تبقى في جهازك.</div>
+    <button id="go">ابدأ الكاميرا</button>
+  </div>
+</div>
+<div id="panel">
+  <h1>التحكم</h1>
+  <label><input type="checkbox" id="cM" checked> العضلات</label>
+  <label><input type="checkbox" id="cN" checked> أسماء العضلات</label>
+  <label><input type="checkbox" id="cO" checked> حدود الوجه</label>
+  <label><input type="checkbox" id="cH" checked> عظام اليدين</label>
+  <label><input type="checkbox" id="cP"> عمودي 9:16 (ريلز)</label>
+  <div>المظهر</div>
+  <select id="look"><option value="x">أشعة (أزرق داكن)</option><option value="c">نموذج ملوّن</option></select>
+  <div>ظهور وجهي الحقيقي</div>
+  <input type="range" id="vo" min="0" max="1" step="0.05" value="0.45">
+  <div>سماكة العضلات</div>
+  <input type="range" id="th" min="0.5" max="2" step="0.1" value="1">
+  <button id="reset">إعادة الضبط</button>
+  <div id="chip">لم تبدأ الكاميرا بعد</div>
+</div>
+
+<script type="module">
+const $=id=>document.getElementById(id);
+const cv=$('cv'),ctx=cv.getContext('2d');
+const video=document.createElement('video');video.playsInline=true;video.muted=true;
+let W=1280,H=720,fl=null,hl=null,tick=0,alt=false,hv=[false,false],hp=[0,0],hx=[new Float32Array(42),new Float32Array(42)],found=false,init=false,pres=0,lastT=-1,fc=0,fps=0,fpsT=performance.now();
+const px=new Float32Array(956),sx=new Float32Array(478),sy=new Float32Array(478),bs={};
+
+function setStage(){const p=$('cP').checked;W=p?1080:1280;H=p?1920:720;cv.width=W;cv.height=H;cv.style.width=`min(100%, ${88*W/H}vh)`;}
+setStage();$('cP').onchange=setStage;
+$('reset').onclick=()=>{$('cM').checked=$('cN').checked=$('cO').checked=$('cH').checked=true;$('cP').checked=false;$('look').value='x';$('vo').value=.45;$('th').value=1;setStage();};
+
+/* ---- landmark sets (MediaPipe 478 mesh). R = person's right, L = person's left ---- */
+const P={
+ R:{mouth:61,cheek:116,cheek2:50,arch:93,jaw:58,jawA:150,jawB:176,eyeIn:133,alar:129,upper:37,bucc:205,lowl:91,
+  eye:[33,246,161,160,159,158,157,173,133,155,154,153,145,144,163,7],fh:[[103,63],[104,105],[67,70]],cor:[107,9]},
+ L:{mouth:291,cheek:345,cheek2:280,arch:323,jaw:288,jawA:379,jawB:400,eyeIn:362,alar:358,upper:267,bucc:425,lowl:321,
+  eye:[362,398,384,385,386,387,388,466,263,249,390,373,374,380,381,382],fh:[[332,293],[333,334],[297,300]],cor:[336,9]}};
+const SN={R:'Right',L:'Left'};
+const g=k=>bs[k]||0, mx=(...a)=>Math.max(...a);
+const M=[];
+for(const s of ['R','L']){const p=P[s],n=SN[s];
+ M.push({ar:'العضلة الجبهية',en:'Frontalis',s,col:'r',paths:p.fh,w:1.1,a:()=>mx(g('browInnerUp'),g('browOuterUp'+n))});
+ M.push({ar:'العضلة المقطِّبة',en:'Corrugator supercilii',s,col:'l',paths:[p.cor],w:1.1,a:()=>g('browDown'+n)});
+ M.push({ar:'العضلة الدائرية العينية',en:'Orbicularis oculi',s,col:'r',paths:[p.eye],closed:1,w:.55,a:()=>mx(g('eyeBlink'+n),g('eyeSquint'+n)*1.2,g('cheekSquint'+n))});
+ M.push({ar:'رافعة الشفة العليا وجناح الأنف',en:'Levator labii sup. alaeque nasi',s,col:'l',paths:[[p.eyeIn,p.alar]],w:1,a:()=>g('noseSneer'+n)});
+ M.push({ar:'رافعة الشفة العليا',en:'Levator labii superioris',s,col:'r',paths:[[p.cheek2,p.upper]],w:1.1,a:()=>g('mouthUpperUp'+n)});
+ M.push({ar:'العضلة الوجنية الكبيرة',en:'Zygomaticus major',s,col:'l',paths:[[p.cheek,p.mouth]],w:1.5,a:()=>mx(g('mouthSmile'+n),g('mouthDimple'+n)*.7)});
+ M.push({ar:'العضلة المبوِّقة',en:'Buccinator',s,col:'r',paths:[[p.bucc,p.mouth]],w:1.6,a:()=>mx(g('mouthStretch'+n),g('mouthSmile'+n)*.6,g('cheekPuff')*.8)});
+ M.push({ar:'العضلة الماضغة',en:'Masseter',s,col:'l',paths:[[p.arch,p.jaw]],w:2.2,a:()=>g('jawOpen')*.9});
+ M.push({ar:'الخافضة لزاوية الفم',en:'Depressor anguli oris',s,col:'r',paths:[[p.mouth,p.jawA]],w:1.2,a:()=>g('mouthFrown'+n)});
+ M.push({ar:'الخافضة للشفة السفلى',en:'Depressor labii inferioris',s,col:'l',paths:[[p.lowl,p.jawB]],w:1.1,a:()=>g('mouthLowerDown'+n)});
+}
+M.push({ar:'العضلة الهرمية',en:'Procerus',s:'M',col:'l',paths:[[9,168]],w:1.2,a:()=>mx(g('browDownLeft'),g('browDownRight'))*.8+mx(g('noseSneerLeft'),g('noseSneerRight'))*.4});
+M.push({ar:'العضلة الدائرية الفموية',en:'Orbicularis oris',s:'M',col:'r',closed:1,w:.8,
+ paths:[[61,185,40,39,37,0,267,269,270,409,291,375,321,405,314,17,84,181,91,146]],
+ a:()=>mx(g('mouthPucker'),g('mouthFunnel'),(g('mouthPressLeft')+g('mouthPressRight'))/2,g('mouthRollLower'))});
+M.push({ar:'العضلة الذقنية',en:'Mentalis',s:'M',col:'l',paths:[[17,175]],w:1.6,a:()=>mx(g('mouthShrugLower'),g('mouthRollLower'),g('mouthPucker')*.6)});
+const OVAL=[10,338,297,332,284,251,389,356,454,323,361,288,397,365,379,378,400,377,152,148,176,149,150,136,172,58,132,93,234,127,162,21,54,103,67,109];
+
+/* ---- helpers ---- */
+const mix=(a,b,t)=>a.map((v,i)=>Math.round(v+(b[i]-v)*t));
+const msg=(t,e)=>{$('msg').innerHTML=t;$('msg').className=e?'err':'';$('start').style.display='flex';};
+
+/* ---- start ---- */
+$('go').onclick=async()=>{
+ $('go').disabled=true;$('msg').textContent='جارٍ تحميل نموذج تتبّع الوجه… (يحتاج إنترنت أول مرة)';
+ try{
+  await document.fonts.load("700 22px Tajawal");
+  const {FilesetResolver,FaceLandmarker,HandLandmarker}=await import('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs');
+  const vision=await FilesetResolver.forVisionTasks('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm');
+  const mk=d=>FaceLandmarker.createFromOptions(vision,{baseOptions:{modelAssetPath:'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task',delegate:d},
+   runningMode:'VIDEO',numFaces:1,outputFaceBlendshapes:true,outputFacialTransformationMatrixes:true,minFaceDetectionConfidence:.5,minFacePresenceConfidence:.5,minTrackingConfidence:.5});
+  try{fl=await mk('GPU');}catch(e){fl=await mk('CPU');}
+  const mh=d=>HandLandmarker.createFromOptions(vision,{baseOptions:{modelAssetPath:'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task',delegate:d},runningMode:'VIDEO',numHands:2,minHandDetectionConfidence:.6,minHandPresenceConfidence:.6,minTrackingConfidence:.5});
+  try{hl=await mh('GPU');}catch(e){try{hl=await mh('CPU');}catch(e2){hl=null;}}
+  $('msg').textContent='جارٍ فتح الكاميرا… اسمح بالوصول إليها.';
+  video.srcObject=await navigator.mediaDevices.getUserMedia({video:{facingMode:'user',width:{ideal:1280},height:{ideal:720}},audio:false});
+  await video.play();
+  $('start').style.display='none';requestAnimationFrame(loop);
+ }catch(e){
+  $('go').disabled=false;
+  msg('تعذّر التشغيل: '+(e&&e.name==='NotAllowedError'?'لم تسمح بالكاميرا. اسمح بها من إعدادات المتصفح ثم أعد المحاولة.':'تأكد من الإنترنت وافتح الملف في Google Chrome.')+'<br><small>'+(e&&e.message||'')+'</small>',1);
+ }
+};
+
+function update(r){
+ const f=r.faceLandmarks&&r.faceLandmarks[0];
+ if(!f){found=false;init=false;return;}
+ found=true;
+ for(let i=0;i<478;i++){
+  if(!init){px[2*i]=f[i].x;px[2*i+1]=f[i].y;}
+  else{px[2*i]+=(f[i].x-px[2*i])*.65;px[2*i+1]+=(f[i].y-px[2*i+1])*.65;}
+ }
+ init=true;
+ const c=r.faceBlendshapes&&r.faceBlendshapes[0]&&r.faceBlendshapes[0].categories||[];
+ for(const k of c)bs[k.categoryName]=(bs[k.categoryName]||0)*.45+k.score*.55;
+}
+
+function updHand(r){
+ const seen=[false,false];
+ (r.landmarks||[]).forEach((lm,k)=>{
+  const c=r.handedness&&r.handedness[k]&&r.handedness[k][0];
+  let j=c&&c.categoryName==='Left'?0:1;if(seen[j])j=1-j;seen[j]=true;
+  const a=hx[j];
+  for(let i=0;i<21;i++){
+   if(!hv[j]){a[2*i]=lm[i].x;a[2*i+1]=lm[i].y;}
+   else{a[2*i]+=(lm[i].x-a[2*i])*.7;a[2*i+1]+=(lm[i].y-a[2*i+1])*.7;}
+  }
+ });
+ hv[0]=seen[0];hv[1]=seen[1];
+}
+
+function loop(){
+ if(video.readyState>=2&&video.currentTime!==lastT){
+  lastT=video.currentTime;tick++;const tt=performance.now();
+  if(!alt||tick%2===0){try{update(fl.detectForVideo(video,tt));}catch(e){}}
+  if(hl&&(!alt||tick%2===1)){try{updHand(hl.detectForVideo(video,tt+1));}catch(e){}}
+ }
+ render();
+ fc++;const t=performance.now();if(t-fpsT>1000){fps=Math.round(fc*1000/(t-fpsT));if(fps>0&&fps<20)alt=true;fc=0;fpsT=t;}
+ requestAnimationFrame(loop);
+}
+
+function render(){
+ const xr=$('look').value==='x',vw=video.videoWidth||1280,vh=video.videoHeight||720;
+ const s=Math.max(W/vw,H/vh),ow=vw*s,oh=vh*s,ox=(W-ow)/2,oy=(H-oh)/2;
+ ctx.globalAlpha=1;ctx.globalCompositeOperation='source-over';ctx.fillStyle='#02050c';ctx.fillRect(0,0,W,H);
+ ctx.save();ctx.translate(W,0);ctx.scale(-1,1);
+ ctx.globalAlpha=+$('vo').value;ctx.filter=xr?'grayscale(1) contrast(1.25) brightness(.85)':'none';
+ ctx.drawImage(video,ox,oy,ow,oh);ctx.restore();ctx.filter='none';ctx.globalAlpha=1;
+ if(xr){ctx.fillStyle='rgba(4,18,46,.5)';ctx.fillRect(0,0,W,H);}
+ pres=Math.max(0,Math.min(1,pres+(found?.12:-.12)));
+ $('chip').textContent=found?`الوجه مُتتبَّع${hv[0]||hv[1]?' · اليد مُتتبَّعة':''} · ${fps} إطار/ث`:`لا يوجد وجه في الصورة · ${fps} إطار/ث`;
+ const fs=Math.round(Math.min(W,H)*.03),top=W<H?260:24,bot=W<H?H-300:H-60;
+ ctx.direction='rtl';ctx.textBaseline='middle';
+ if(pres>0&&init){
+  for(let i=0;i<478;i++){sx[i]=W-(px[2*i]*vw*s+ox);sy[i]=px[2*i+1]*vh*s+oy;}
+  const fw=Math.hypot(sx[454]-sx[234],sy[454]-sy[234]),th=+$('th').value;
+  ctx.globalAlpha=pres;ctx.lineCap=ctx.lineJoin='round';
+  if($('cO').checked){ctx.beginPath();OVAL.forEach((i,k)=>k?ctx.lineTo(sx[i],sy[i]):ctx.moveTo(sx[i],sy[i]));ctx.closePath();
+   ctx.strokeStyle=xr?'rgba(140,190,255,.35)':'rgba(255,255,255,.3)';ctx.lineWidth=2;ctx.stroke();}
+  const act=new Map();
+  if($('cM').checked){
+   ctx.globalCompositeOperation=xr?'lighter':'source-over';
+   for(const m of M){
+    const a=Math.min(1,m.a()*1.5);act.set(m,a);
+    const c=mix(xr?[90,170,255]:[150,45,55],xr?[255,120,85]:[255,70,45],a),w=fw*.03*m.w*th*(1+a*.7);
+    for(const path of m.paths){
+     ctx.beginPath();path.forEach((i,k)=>k?ctx.lineTo(sx[i],sy[i]):ctx.moveTo(sx[i],sy[i]));if(m.closed)ctx.closePath();
+     if(xr){ctx.strokeStyle=`rgba(${c},${.1+.22*a})`;ctx.lineWidth=w*2.6;ctx.stroke();}
+     ctx.strokeStyle=`rgba(${c},${.3+.65*a})`;ctx.lineWidth=w;ctx.stroke();
+    }
+   }
+   ctx.globalCompositeOperation='source-over';
+  }
+  if($('cN').checked&&$('cM').checked){
+   let minX=1e9,maxX=-1e9;for(const i of OVAL){minX=Math.min(minX,sx[i]);maxX=Math.max(maxX,sx[i]);}
+   ctx.font=`700 ${fs}px Tajawal`;
+   for(const col of ['r','l']){
+    const items=M.filter(m=>m.col===col&&(m.s==='M'||(col==='r'?m.s==='R':m.s==='L')));
+    const pos=items.map(m=>{let x=0,y=0,n=0;for(const p of m.paths)for(const i of p){x+=sx[i];y+=sy[i];n++;}return{m,ax:x/n,ay:y/n};}).sort((a,b)=>a.ay-b.ay);
+    let y=top;
+    for(const o of pos)o.ly=y=Math.max(o.ay,y+fs*2.1);
+    const over=pos.length?pos[pos.length-1].ly-bot:0;if(over>0)pos.forEach(o=>o.ly-=over);
+    pos.forEach((o,k)=>{o.ly=Math.max(top+k*fs*2.1,o.ly);});
+    const lx=col==='r'?Math.min(maxX+fs*2,W-fs*8):Math.max(minX-fs*2,fs*8);
+    for(const o of pos){
+     const a=act.get(o.m)||0;
+     ctx.strokeStyle=`rgba(${xr?'140,190,255':'255,255,255'},${.25+.5*a})`;ctx.lineWidth=1.5;
+     ctx.beginPath();ctx.moveTo(o.ax,o.ay);ctx.lineTo(lx,o.ly);ctx.stroke();
+     ctx.fillStyle=`rgb(${mix([200,220,245],[255,150,110],Math.min(1,a*1.5))})`;
+     ctx.textAlign=col==='r'?'left':'right';
+     ctx.font=`700 ${fs}px Tajawal`;ctx.fillText(o.m.ar,lx+(col==='r'?6:-6),o.ly-fs*.45);
+     ctx.font=`400 ${Math.round(fs*.62)}px Tajawal`;ctx.fillStyle='rgba(170,195,230,.8)';ctx.fillText(o.m.en,lx+(col==='r'?6:-6),o.ly+fs*.5);
+    }
+   }
+  }
+  ctx.globalAlpha=1;
+ }
+ if($('cH').checked)for(let j=0;j<2;j++){
+  hp[j]=Math.max(0,Math.min(1,hp[j]+(hv[j]?.2:-.2)));
+  if(hp[j]<=0)continue;
+  const a=hx[j],X=i=>W-(a[2*i]*vw*s+ox),Y=i=>a[2*i+1]*vh*s+oy;
+  const L=Math.hypot(X(9)-X(0),Y(9)-Y(0))||1,B=[];
+  const seg=(x1,y1,x2,y2,t)=>{const ex=x2-x1,ey=y2-y1;B.push([x1+ex*.07,y1+ey*.07,x2-ex*.07,y2-ey*.07,t*L]);};
+  const lp=(i,k,t)=>seg(X(i),Y(i),X(k),Y(k),t);
+  /* thumb: metacarpal + proximal + distal (no middle phalanx) */
+  lp(1,2,.1);lp(2,3,.085);lp(3,4,.07);
+  /* 4 fingers: metacarpal + proximal + middle + distal */
+  for(const m of [5,9,13,17]){
+   const cx=X(0)+(X(m)-X(0))*.25,cy=Y(0)+(Y(m)-Y(0))*.25;
+   seg(cx,cy,X(m),Y(m),.09);lp(m,m+1,.08);lp(m+1,m+2,.065);lp(m+2,m+3,.055);
+  }
+  /* 8 carpal bones in two rows near the wrist */
+  const ux=(X(9)-X(0))/L,uy=(Y(9)-Y(0))/L,nx=-uy,ny=ux;
+  for(const r of [.1,.24])for(const o of [-.19,-.065,.065,.19]){
+   const cx=X(0)+ux*L*r+nx*L*o,cy=Y(0)+uy*L*r+ny*L*o;
+   B.push([cx-.5,cy,cx+.5,cy,.1*L]);
+  }
+  ctx.globalAlpha=hp[j];ctx.lineCap='round';
+  for(const pass of xr?[0,1]:[2,3])for(const b of B){
+   ctx.globalCompositeOperation=pass===0?'lighter':'source-over';
+   ctx.beginPath();ctx.moveTo(b[0],b[1]);ctx.lineTo(b[2],b[3]);
+   if(pass===0){ctx.strokeStyle='rgba(120,190,255,.18)';ctx.lineWidth=b[4]*2.4;}
+   else if(pass===1){ctx.strokeStyle='rgba(235,245,255,.92)';ctx.lineWidth=b[4];}
+   else if(pass===2){ctx.strokeStyle='rgba(60,40,25,.85)';ctx.lineWidth=b[4]*1.35;}
+   else{ctx.strokeStyle='#f0e6cc';ctx.lineWidth=b[4];}
+   ctx.stroke();
+  }
+  ctx.globalCompositeOperation='source-over';
+  if($('cN').checked){
+   ctx.textAlign='center';ctx.font=`700 ${Math.round(fs*.8)}px Tajawal`;ctx.fillStyle='#cfe6ff';
+   ctx.fillText('عظام اليد · 27 عظمة',X(0),Math.min(Y(0)+L*.45,H-80));
+  }
+  ctx.globalAlpha=1;
+ }
+ ctx.textAlign='center';ctx.font=`400 ${Math.round(fs*.7)}px Tajawal`;ctx.fillStyle='rgba(170,195,230,.85)';
+ ctx.fillText('نموذج تشريحي تعليمي مبسّط، وليس أشعة حقيقية ولا فحصًا طبيًا',W/2,W<H?H-270:H-22);
+}
+</script>
+</body>
+</html>
