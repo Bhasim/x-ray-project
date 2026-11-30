@@ -10,14 +10,15 @@
 *{box-sizing:border-box}
 html,body{margin:0;height:100%;overflow:hidden;background:var(--bg);color:var(--tx);font-family:'Tajawal',sans-serif}
 #vid{position:fixed;inset:0;width:100%;height:100%;object-fit:cover;transform:scaleX(-1);background:#02050c;filter:brightness(.75) contrast(1.05);z-index:0}
-#cv,#lines,#labels{position:fixed;inset:0;width:100%;height:100%}
-body.portrait #vid,body.portrait #cv,body.portrait #lines,body.portrait #labels{inset:auto;left:50%;top:50%;transform:translate(-50%,-50%);width:min(100vw,56.25vh);height:min(100vh,177.78vw)}
+#cv,#pts,#lines,#labels{position:fixed;inset:0;width:100%;height:100%}
+body.portrait #vid,body.portrait #cv,body.portrait #pts,body.portrait #lines,body.portrait #labels{inset:auto;left:50%;top:50%;transform:translate(-50%,-50%);width:min(100vw,56.25vh);height:min(100vh,177.78vw)}
 body.portrait #vid{transform:translate(-50%,-50%) scaleX(-1)}
 #cv{z-index:1;pointer-events:none}
-#lines,#labels{pointer-events:none;z-index:2}
+#pts,#lines,#labels{pointer-events:none;z-index:2}
 #labels{overflow:hidden}
-.lbl{position:absolute;white-space:nowrap;transform:translateY(-50%);text-shadow:0 1px 6px #000,0 0 14px rgba(74,163,255,.8);font:700 14px Tajawal;color:#e2f0ff}
-.lbl i{display:block;font:400 10.5px Tajawal;color:#8fb4dd;font-style:normal}
+.lbl{position:absolute;white-space:nowrap;transform:translateY(-50%);text-shadow:0 1px 6px #000,0 0 14px currentColor;font:700 14px Tajawal;color:#e2f0ff}
+.lbl i{display:block;font:400 10.5px Tajawal;color:#9fb9d6;font-style:normal}
+.lbl.bone{color:#cfe8ff}.lbl.muscle{color:#ff8fa3}.lbl.eye{color:#6fd3ff}
 #panel{position:fixed;top:12px;right:12px;width:238px;max-height:calc(100vh - 24px);overflow:auto;background:rgba(13,20,36,.88);border:1px solid var(--line);border-radius:8px;padding:12px 14px;font-size:14px;line-height:1.9;backdrop-filter:blur(6px);z-index:3}
 #panel h1{font-size:17px;margin:0 0 4px}
 #panel label{display:flex;align-items:center;gap:8px;cursor:pointer}
@@ -43,6 +44,7 @@ body.portrait #vid{transform:translate(-50%,-50%) scaleX(-1)}
 <body>
 <video id="vid" playsinline muted></video>
 <canvas id="cv"></canvas>
+<canvas id="pts"></canvas>
 <svg id="lines"></svg>
 <div id="labels"></div>
 <div id="panel">
@@ -61,6 +63,16 @@ body.portrait #vid{transform:translate(-50%,-50%) scaleX(-1)}
   <input type="range" id="sB" min="0.4" max="1.4" step="0.05" value="1">
   <div>حجم العظام</div>
   <input type="range" id="th" min="0.6" max="1.6" step="0.05" value="1">
+  <div>معايرة الجمجمة</div>
+  <div>إزاحة X</div>
+  <input type="range" id="cx" min="-0.5" max="0.5" step="0.01" value="0">
+  <div>إزاحة Y</div>
+  <input type="range" id="cy" min="-0.5" max="0.5" step="0.01" value="0">
+  <div>مقياس الجمجمة</div>
+  <input type="range" id="cs" min="0.6" max="1.8" step="0.02" value="1">
+  <div>تدوير X</div>
+  <input type="range" id="cr" min="-30" max="30" step="1" value="0">
+  <button id="dots">إظهار النقاط</button>
   <button id="reset">إعادة الضبط</button>
   <div id="chip">لم تبدأ الكاميرا بعد</div>
 </div>
@@ -80,9 +92,19 @@ import {UnrealBloomPass} from 'three/addons/postprocessing/UnrealBloomPass.js';
 import {OutputPass} from 'three/addons/postprocessing/OutputPass.js';
 
 const $=id=>document.getElementById(id);
-const cv=$('cv'),video=$('vid');
+const cv=$('cv'),pts=$('pts'),video=$('vid'),pctx=pts.getContext('2d');
 const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
-const YAX=new THREE.Vector3(0,1,0);
+const YAX=new THREE.Vector3(0,1,0),XAX=new THREE.Vector3(1,0,0);
+
+/* معايرة الجمجمة تُحفظ محلياً على الجوال */
+const CAL_KEY='xray-cal-v1',CAL0={ox:0,oy:0,sc:1,rx:0};
+let cal={...CAL0,...(()=>{try{return JSON.parse(localStorage.getItem(CAL_KEY)||'{}')}catch(e){return {}}})()};
+for(const k in CAL0)cal[k]=Number.isFinite(+cal[k])?+cal[k]:CAL0[k];
+const CAL_IDS=[['cx','ox'],['cy','oy'],['cs','sc'],['cr','rx']];
+for(const [id,k] of CAL_IDS){
+ const el=$(id);el.value=cal[k];
+ el.oninput=()=>{cal[k]=+el.value;localStorage.setItem(CAL_KEY,JSON.stringify(cal));};
+}
 
 /* ---------- Three.js basics: الفيديو عنصر DOM مستقل، والـ canvas شفاف ---------- */
 const renderer=new THREE.WebGLRenderer({canvas:cv,antialias:true,alpha:true,powerPreference:'high-performance'});
@@ -94,7 +116,6 @@ const scene=new THREE.Scene();
 const camera=new THREE.OrthographicCamera(-1,1,1,-1,.1,100);
 camera.position.z=5;
 let aspect=1;
-const crop={cx0:0,cx1:1,cy0:0,cy1:1};
 
 // هدف RGBA صريح حتى تبقى شفافية الـ canvas بعد مراحل المعالجة
 const rt=new THREE.WebGLRenderTarget(1,1,{
@@ -113,43 +134,83 @@ function resize(){
  const w=cv.clientWidth||innerWidth,h=cv.clientHeight||innerHeight;aspect=w/h;
  camera.left=-aspect;camera.right=aspect;camera.top=1;camera.bottom=-1;camera.updateProjectionMatrix();
  renderer.setSize(w,h,false);composer.setSize(w,h);bloom.setSize(w,h);
- const vw=video.videoWidth||1280,vh=video.videoHeight||720,va=vw/vh;
- let cw=1,ch=1;if(va>aspect)cw=aspect/va;else ch=va/aspect;
- crop.cx0=(1-cw)/2;crop.cx1=crop.cx0+cw;crop.cy0=(1-ch)/2;crop.cy1=crop.cy0+ch;
+ const dpr=Math.min(devicePixelRatio||1,2);
+ pts.width=Math.max(1,Math.round(w*dpr));pts.height=Math.max(1,Math.round(h*dpr));
+ pctx.setTransform(dpr,0,0,dpr,0,0);
 }
 addEventListener('resize',resize);resize();
+video.addEventListener('loadedmetadata',resize);
 $('cP').onchange=()=>{document.body.classList.toggle('portrait',$('cP').checked);resize();};
-$('reset').onclick=()=>{$('cM').checked=$('cN').checked=$('cH').checked=true;$('cP').checked=false;document.body.classList.remove('portrait');$('look').value='x';$('vo').value=.75;$('sG').value=.4;$('sB').value=1;$('th').value=1;applyCam();applyGlow();applyBright();resize();};
+$('reset').onclick=()=>{
+ $('cM').checked=$('cN').checked=$('cH').checked=true;$('cP').checked=false;document.body.classList.remove('portrait');
+ $('look').value='x';$('vo').value=.75;$('sG').value=.4;$('sB').value=1;$('th').value=1;
+ for(const k in CAL0)cal[k]=CAL0[k];
+ for(const [id,k] of CAL_IDS)$(id).value=cal[k];
+ localStorage.setItem(CAL_KEY,JSON.stringify(cal));
+ if(showDots){showDots=false;$('dots').textContent='إظهار النقاط';pctx.clearRect(0,0,cv.clientWidth||innerWidth,cv.clientHeight||innerHeight);}
+ applyCam();applyGlow();applyBright();resize();
+};
 
-/* تحويل نقطة MediaPipe (يسار/أعلى) إلى إحداثيات العالم بعد المرآة والقصّ */
+/* دالة تحويل واحدة: MediaPipe → بكسلات الشاشة مع cover ومقاس الفيديو الحقيقي والمرآة */
+function mp2screen(x,y){
+ const W=cv.clientWidth||innerWidth,H=cv.clientHeight||innerHeight,sa=W/H;
+ const vw=video.videoWidth||1280,vh=video.videoHeight||720,va=vw/vh;
+ let cw=1,ch=1;if(va>sa)cw=sa/va;else ch=va/sa;
+ const cx=(1-cw)/2,cy=(1-ch)/2;
+ const sx=1-(x-cx)/cw,sy=(y-cy)/ch; // scaleX(-1)
+ return {x:sx*W,y:sy*H,W,H};
+}
 function lm2world(x,y,out=new THREE.Vector3()){
- const u=1-(crop.cx0+x*(crop.cx1-crop.cx0));
- const v=crop.cy0+y*(crop.cy1-crop.cy0);
- return out.set((u-.5)*2*aspect,(.5-v)*2,0);
+ const p=mp2screen(x,y);
+ return out.set((p.x/p.W-.5)*2*(p.W/p.H),(.5-p.y/p.H)*2,0);
 }
 
-/* ---------- X-ray shader: ألوان هادئة وشفافية محكومة ---------- */
+/* ---------- X-ray shader: عظام زرقاء بيضاء وحواف سماوية وعضلات وردية واضحة ---------- */
 const xrayMatsAll=[];
-function xrayMat(color,opacity,bone=true){
+function xrayMat(color,opacity,bone=true,rim){
  const m=new THREE.ShaderMaterial({
-  uniforms:{uColor:{value:new THREE.Color(color)},uOpacity:{value:opacity},uPow:{value:bone?1.6:1.1},uGain:{value:1}},
+  uniforms:{uColor:{value:new THREE.Color(color)},uRim:{value:new THREE.Color(rim||(bone?'#6fd3ff':'#ffb3c4'))},uOpacity:{value:opacity},uPow:{value:bone?1.5:1.0},uGain:{value:1}},
   vertexShader:`varying vec3 vN;varying vec3 vV;
    void main(){vec4 wp=modelMatrix*vec4(position,1.);vN=normalize(mat3(modelMatrix)*normal);
    vV=normalize(cameraPosition-wp.xyz);gl_Position=projectionMatrix*viewMatrix*wp;}`,
-  fragmentShader:`uniform vec3 uColor;uniform float uOpacity;uniform float uPow;uniform float uGain;varying vec3 vN;varying vec3 vV;
+  fragmentShader:`uniform vec3 uColor;uniform vec3 uRim;uniform float uOpacity;uniform float uPow;uniform float uGain;varying vec3 vN;varying vec3 vV;
    void main(){float f=pow(1.0-abs(dot(normalize(vN),normalize(vV))),uPow);
-   vec3 c=mix(uColor*.5,vec3(.58,.68,.78),f)*uGain;
-   gl_FragColor=vec4(min(c,vec3(.7)),uOpacity*(.7+.3*f));}`,
+   vec3 c=mix(uColor*.78,uRim,f)*uGain;
+   gl_FragColor=vec4(min(c,vec3(.92)),uOpacity*(.62+.38*f));}`,
   transparent:true,blending:THREE.NormalBlending,depthWrite:false,side:THREE.DoubleSide
  });
  xrayMatsAll.push(m);return m;
 }
 
 /* ---------- Skull ---------- */
-let skullGroup=null,jawNode=null,skullMats=[],brain=null,skullReady=false;
+let skullGroup=null,jawNode=null,skullMats=[],brain=null,eyeOrgans=null,skullReady=false;
+let SKULL_W=.1432,SKULL_H=.2204,SKULL_EYE_X=.0286,SKULL_EYE_Y=.0099;
 const loader=new GLTFLoader();
+
+function makeEyeOrgans(){
+ const g=new THREE.Group();
+ for(const sg of [-1,1]){
+  const cornea=new THREE.Mesh(new THREE.SphereGeometry(SKULL_W*.075,18,14),xrayMat('#6fd3ff',0,true,'#b6f0ff'));
+  cornea.scale.z=.55;cornea.position.set(sg*SKULL_EYE_X,SKULL_EYE_Y,SKULL_W*.43);g.add(cornea);
+  const nerve=new THREE.Mesh(new THREE.CylinderGeometry(SKULL_W*.025,SKULL_W*.045,SKULL_W*.42,10),xrayMat('#6fd3ff',0,true,'#b6f0ff'));
+  nerve.rotation.x=Math.PI/2;nerve.position.set(sg*SKULL_EYE_X,SKULL_EYE_Y-SKULL_H*.02,SKULL_W*.22);g.add(nerve);
+ }
+ return g;
+}
+function addBrainVeins(parent){
+ const mat=new THREE.LineBasicMaterial({color:'#ffd1dd',transparent:true,opacity:.5,depthWrite:false});
+ for(let i=0;i<7;i++){
+  const v=[];
+  for(let t=0;t<=10;t++){
+   const a=i*.9+t*.26;
+   v.push(new THREE.Vector3(Math.sin(a)*SKULL_W*.2,SKULL_H*.06+Math.cos(a*.7)*SKULL_W*.16,SKULL_W*.27+Math.sin(a*.5)*SKULL_W*.05));
+  }
+  parent.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(v),mat));
+ }
+}
+
 loader.load('models/human-skull.glb',g=>{
- const s=g.scene;
+ const s=g.scene;s.updateMatrixWorld(true);
  jawNode=s.getObjectByName('Jaw');
  if(jawNode){
   const mesh=jawNode.children.find(c=>c.isMesh);
@@ -157,26 +218,37 @@ loader.load('models/human-skull.glb',g=>{
   jawNode.position.y+=hinge.y;jawNode.position.z+=hinge.z;
   if(mesh)mesh.position.sub(hinge);
  }
- s.traverse(o=>{if(o.isMesh){const m=xrayMat('#9fd4ff',0);o.material=m;skullMats.push(m);o.frustumCulled=false;}});
- brain=new THREE.Mesh(new THREE.SphereGeometry(.052,32,24),xrayMat('#ff5f8d',0,false));
- brain.scale.set(1,1.14,.9);brain.position.set(0,.132,.004);brain.frustumCulled=false;
- skullGroup=new THREE.Group();skullGroup.add(s,brain);scene.add(skullGroup);skullReady=true;
+ // إعادة تمركز النموذج على صندوقه الحدّي قبل ربطه بالتتبّع
+ s.updateMatrixWorld(true);
+ const box=new THREE.Box3().setFromObject(s);
+ const size=box.getSize(new THREE.Vector3()),center=box.getCenter(new THREE.Vector3());
+ s.position.sub(center);
+ SKULL_W=size.x;SKULL_H=size.y;SKULL_EYE_X=SKULL_W*.2;SKULL_EYE_Y=SKULL_H*.045;
+ s.traverse(o=>{if(o.isMesh){const m=xrayMat('#cfe8ff',0,true,'#6fd3ff');o.material=m;skullMats.push(m);o.frustumCulled=false;}});
+ brain=new THREE.Mesh(new THREE.SphereGeometry(SKULL_W*.34,32,24),xrayMat('#ff5a7a',0,false,'#ffb3c4'));
+ brain.scale.set(1,1.08,.9);brain.position.set(0,SKULL_H*.06,-SKULL_W*.04);brain.frustumCulled=false;
+ addBrainVeins(brain);
+ eyeOrgans=makeEyeOrgans();
+ skullGroup=new THREE.Group();skullGroup.add(s,brain,eyeOrgans);scene.add(skullGroup);skullReady=true;
 },undefined,err=>{console.error('skull.glb',err);fallbackSkull();});
 
 function fallbackSkull(){
  skullMats=[];skullGroup=new THREE.Group();
- const b=new THREE.Mesh(new THREE.SphereGeometry(.075,24,18),xrayMat('#9fd4ff',0));
- b.scale.set(1,1.25,.9);b.position.set(0,.07,0);b.frustumCulled=false;
- jawNode=new THREE.Group();jawNode.position.set(0,.005,.02);
- const j=new THREE.Mesh(new THREE.BoxGeometry(.11,.036,.09),xrayMat('#9fd4ff',0));j.frustumCulled=false;
+ const b=new THREE.Mesh(new THREE.SphereGeometry(SKULL_W*.52,24,18),xrayMat('#cfe8ff',0,true,'#6fd3ff'));
+ b.scale.set(1,1.25,.9);b.position.set(0,SKULL_H*.04,0);b.frustumCulled=false;
+ jawNode=new THREE.Group();jawNode.position.set(0,-SKULL_H*.28,SKULL_W*.15);
+ const j=new THREE.Mesh(new THREE.BoxGeometry(SKULL_W*.77,SKULL_H*.16,SKULL_W*.65),xrayMat('#cfe8ff',0,true,'#6fd3ff'));j.frustumCulled=false;
  jawNode.add(j);skullMats.push(b.material,j.material);
- brain=new THREE.Mesh(new THREE.SphereGeometry(.05,20,16),xrayMat('#ff5f8d',0,false));
- brain.position.set(0,.075,0);skullGroup.add(b,jawNode,brain);scene.add(skullGroup);skullReady=true;
+ brain=new THREE.Mesh(new THREE.SphereGeometry(SKULL_W*.35,20,16),xrayMat('#ff5a7a',0,false,'#ffb3c4'));
+ brain.position.set(0,SKULL_H*.06,0);
+ eyeOrgans=makeEyeOrgans();
+ skullGroup.add(b,jawNode,brain,eyeOrgans);scene.add(skullGroup);skullReady=true;
 }
 
-/* ---------- Hand bones: كل عظمة تتحرك بين نقطتين ---------- */
+/* ---------- Hand bones: كل عظمة مستقلة بين نقطتين من نقاط MediaPipe ---------- */
+const HAND_THICK=.75;
 const BONE_MAP={
- Base:{a:0,b:9,t0:0,t1:.45},Hand:{a:0,b:9,t0:.45,t1:1},
+ Base:{a:0,b:1},Hand:{a:0,b:9},
  Thumb_Metacarpal:{a:1,b:2},Thumb_Proximal:{a:2,b:3},Thumb_Distal:{a:3,b:4},
  Index_Metacarpal:{a:0,b:5},Index_Proximal:{a:5,b:6},Index_Middle:{a:6,b:7},Index_Distal:{a:7,b:8},
  Middle_Metacarpal:{a:0,b:9},Middle_Proximal:{a:9,b:10},Middle_Middle:{a:10,b:11},Middle_Distal:{a:11,b:12},
@@ -215,11 +287,12 @@ loader.load('models/hand-bones.glb',g=>{
   xA.normalize();const zA=new THREE.Vector3().crossVectors(xA,yA).normalize();
   const M=new THREE.Matrix4().makeBasis(xA,yA,zA);M.setPosition(p0);
   const geo=node.geometry.clone();geo.applyMatrix4(node.matrixWorld);geo.applyMatrix4(M.clone().invert());
-  handProto.push({geo,L,a:mp.a,b:mp.b,t0:mp.t0||0,t1:mp.t1===undefined?1:mp.t1});
+  geo.translate(0,-L/2,0); // مركز الهندسة عند منتصف العظمة
+  handProto.push({geo,L,a:mp.a,b:mp.b});
  });
  for(let s=0;s<2;s++){
   const grp=new THREE.Group(),bones=[];
-  for(const b of handProto){const mesh=new THREE.Mesh(b.geo,xrayMat('#c6e9ff',0));mesh.frustumCulled=false;grp.add(mesh);bones.push({mesh,L:b.L,a:b.a,b:b.b,t0:b.t0,t1:b.t1});}
+  for(const b of handProto){const mesh=new THREE.Mesh(b.geo,xrayMat('#cfe8ff',0,true,'#6fd3ff'));mesh.frustumCulled=false;grp.add(mesh);bones.push({mesh,L:b.L,a:b.a,b:b.b});}
   scene.add(grp);hands.push({grp,bones,mats:bones.map(o=>o.mesh.material)});
  }
  handReady=true;
@@ -229,8 +302,8 @@ function fallbackHands(){
  for(let s=0;s<2;s++){
   const grp=new THREE.Group(),bones=[];
   for(const key in BONE_MAP){const m={a:BONE_MAP[key].a,b:BONE_MAP[key].b};
-   const mesh=new THREE.Mesh(new THREE.CylinderGeometry(.006,.006,1,8),xrayMat('#c6e9ff',0));
-   mesh.geometry.translate(0,.5,0);mesh.frustumCulled=false;grp.add(mesh);bones.push({mesh,L:1,a:m.a,b:m.b,t0:0,t1:1});}
+   const mesh=new THREE.Mesh(new THREE.CylinderGeometry(.006,.006,1,8),xrayMat('#cfe8ff',0,true,'#6fd3ff'));
+   mesh.frustumCulled=false;grp.add(mesh);bones.push({mesh,L:1,a:m.a,b:m.b});}
   scene.add(grp);hands.push({grp,bones,mats:bones.map(o=>o.mesh.material)});
  }
  handReady=true;
@@ -279,27 +352,35 @@ function updateHands(r){
 }
 
 /* ---------- Labels ---------- */
+const LBL_COLORS={bone:'#cfe8ff',muscle:'#ff8fa3',eye:'#6fd3ff'};
 const SKULL_LABELS=[
- {ar:'العظم الجبهي',en:'Frontal bone',side:'r',p:()=>new THREE.Vector3(0,.205,.075)},
- {ar:'العظم الجداري',en:'Parietal bone',side:'r',p:()=>new THREE.Vector3(.045,.215,.01)},
- {ar:'العظم الصدغي',en:'Temporal bone',side:'r',p:()=>new THREE.Vector3(.068,.135,0)},
- {ar:'محجر العين',en:'Orbital cavity',side:'l',p:()=>new THREE.Vector3(-.028,.135,.075)},
- {ar:'عظم الأنف',en:'Nasal bone',side:'l',p:()=>new THREE.Vector3(0,.12,.095)},
- {ar:'الفك السفلي',en:'Mandible',side:'l',p:()=>new THREE.Vector3(-.03,.035,.06)},
- {ar:'الأسنان',en:'Teeth',side:'l',p:()=>new THREE.Vector3(0,.07,.1)}
+ {ar:'العظم الجبهي',en:'Frontal bone',side:'r',kind:'bone',p:()=>new THREE.Vector3(0,SKULL_H*.36,SKULL_W*.36)},
+ {ar:'العظم الجداري',en:'Parietal bone',side:'r',kind:'bone',p:()=>new THREE.Vector3(SKULL_W*.30,SKULL_H*.42,0)},
+ {ar:'العظم الصدغي',en:'Temporal bone',side:'r',kind:'bone',p:()=>new THREE.Vector3(SKULL_W*.45,SKULL_H*.05,0)},
+ {ar:'الفص الجبهي',en:'Frontal lobe',side:'l',kind:'muscle',p:()=>new THREE.Vector3(0,SKULL_H*.18,-SKULL_W*.06)},
+ {ar:'الفص الصدغي',en:'Temporal lobe',side:'l',kind:'muscle',p:()=>new THREE.Vector3(SKULL_W*.25,-SKULL_H*.03,-SKULL_W*.10)},
+ {ar:'عضلات الوجه',en:'Facial muscles',side:'l',kind:'muscle',p:()=>new THREE.Vector3(-SKULL_W*.30,-SKULL_H*.12,SKULL_W*.34)},
+ {ar:'القرنية',en:'Cornea',side:'l',kind:'eye',p:()=>new THREE.Vector3(-SKULL_EYE_X,SKULL_EYE_Y,SKULL_W*.45)},
+ {ar:'العصب البصري',en:'Optic nerve',side:'r',kind:'eye',p:()=>new THREE.Vector3(SKULL_EYE_X,SKULL_EYE_Y,SKULL_W*.15)},
+ {ar:'محجر العين',en:'Orbital cavity',side:'l',kind:'bone',p:()=>new THREE.Vector3(-SKULL_EYE_X,SKULL_EYE_Y,SKULL_W*.35)},
+ {ar:'عظم الأنف',en:'Nasal bone',side:'l',kind:'bone',p:()=>new THREE.Vector3(0,-SKULL_H*.02,SKULL_W*.50)},
+ {ar:'الفك السفلي',en:'Mandible',side:'l',kind:'bone',p:()=>new THREE.Vector3(-SKULL_W*.20,-SKULL_H*.34,SKULL_W*.32)},
+ {ar:'الأسنان',en:'Teeth',side:'l',kind:'bone',p:()=>new THREE.Vector3(0,-SKULL_H*.20,SKULL_W*.48)}
 ];
 const HAND_LABELS=[
- {ar:'عظام الرسغ',en:'Carpal bones',side:'l',pts:[0,9]},
- {ar:'عظام مشط اليد',en:'Metacarpals',side:'l',pts:[0,5]},
- {ar:'السلاميات',en:'Phalanges',side:'l',pts:[9,12]},
- {ar:'عظم الإبهام',en:'Thumb bones',side:'r',pts:[1,4]}
+ {ar:'عظام الرسغ',en:'Carpal bones',side:'l',kind:'bone',pts:[0,9]},
+ {ar:'عظام مشط اليد',en:'Metacarpals',side:'l',kind:'bone',pts:[0,5]},
+ {ar:'السلاميات',en:'Phalanges',side:'l',kind:'bone',pts:[9,12]},
+ {ar:'عظم الإبهام',en:'Thumb bones',side:'r',kind:'bone',pts:[1,4]}
 ];
 const pool=[];
-for(let i=0;i<12;i++){
+for(let i=0;i<16;i++){
  const d=document.createElement('div');d.className='lbl';d.style.display='none';d.innerHTML='<span></span><i></i>';$('labels').appendChild(d);
  const l=document.createElementNS('http://www.w3.org/2000/svg','line');
- l.setAttribute('stroke','rgba(150,200,255,.6)');l.setAttribute('stroke-width','1');l.style.display='none';$('lines').appendChild(l);
- pool.push({d,l});
+ l.setAttribute('stroke-width','1.2');l.style.display='none';$('lines').appendChild(l);
+ const c=document.createElementNS('http://www.w3.org/2000/svg','circle');
+ c.setAttribute('r','4');c.style.display='none';$('lines').appendChild(c);
+ pool.push({d,l,c});
 }
 const tmpV=new THREE.Vector3();
 function project(local){
@@ -338,53 +419,62 @@ function drawLabels(){
  }
  for(const o of out){
   if(n>=pool.length)break;
-  const {d,l}=pool[n++];
-  d.style.display='block';l.style.display='block';
+  const {d,l,c}=pool[n++],kind=o.s.kind||'bone',col=LBL_COLORS[kind]||LBL_COLORS.bone;
+  d.className='lbl '+kind;
+  d.style.display='block';l.style.display='block';c.style.display='block';
   d.querySelector('span').textContent=o.s.ar;d.querySelector('i').textContent=o.s.en;
   const right=o.s.side==='r';
   d.style.right=right?(VW-18)+'px':'auto';
   d.style.left=right?'auto':'18px';
   d.style.textAlign=right?'right':'left';
   d.style.top=o.ly+'px';
+  l.setAttribute('stroke',col);
   l.setAttribute('x1',o.pt.x.toFixed(1));l.setAttribute('y1',o.pt.y.toFixed(1));
   l.setAttribute('x2',(right?VW-18:18)+(right?-2:2));l.setAttribute('y2',o.ly.toFixed(1));
+  c.setAttribute('fill',col);c.setAttribute('cx',o.pt.x.toFixed(1));c.setAttribute('cy',o.pt.y.toFixed(1));
  }
- for(;n<pool.length;n++){pool[n].d.style.display='none';pool[n].l.style.display='none';}
+ for(;n<pool.length;n++){pool[n].d.style.display='none';pool[n].l.style.display='none';pool[n].c.style.display='none';}
 }
 
 /* ---------- Per-frame model transforms ---------- */
 function updateSkull(){
  const a=px;
- const ex=(a[66]+a[266]+a[724]+a[526])/4;
- const ey=(a[67]+a[267]+a[725]+a[527])/4;
- const eye=lm2world(ex,ey,new THREE.Vector3());
- const w1=lm2world(a[468],a[469],new THREE.Vector3());
- const w2=lm2world(a[908],a[909],new THREE.Vector3());
- const fw=Math.max(.05,w1.distanceTo(w2));
- let sc=fw*1.12/.1432*(+$('th').value);
- sc=clamp(sc,.05,25);
- skullGroup.position.set(eye.x,eye.y-.135*sc,0);
+ const p10=lm2world(a[20],a[21],new THREE.Vector3());
+ const p168=lm2world(a[336],a[337],new THREE.Vector3());
+ const p33=lm2world(a[66],a[67],new THREE.Vector3());
+ const p263=lm2world(a[526],a[527],new THREE.Vector3());
+ const p152=lm2world(a[304],a[305],new THREE.Vector3());
+ const p234=lm2world(a[468],a[469],new THREE.Vector3());
+ const p454=lm2world(a[908],a[909],new THREE.Vector3());
+ const eyeMid=p33.clone().add(p263).multiplyScalar(.5);
+ const forehead=p10.clone().add(p168).multiplyScalar(.5);
+ const fw=p234.distanceTo(p454),ed=p33.distanceTo(p263),fh=forehead.distanceTo(p152);
+ let sc=(fw/SKULL_W*.45+ed/(SKULL_EYE_X*2)*.25+fh/(SKULL_H*.9)*.30)*1.03*cal.sc*(+$('th').value);
+ sc=clamp(sc,.03,30);
+ skullGroup.position.set(eyeMid.x+fw*cal.ox,eyeMid.y-SKULL_EYE_Y*sc+fw*cal.oy,0);
  skullGroup.scale.setScalar(sc);
- skullGroup.quaternion.copy(qSm);
+ const qrx=new THREE.Quaternion().setFromAxisAngle(XAX,cal.rx*Math.PI/180);
+ skullGroup.quaternion.copy(qSm).multiply(qrx);
  jawSm+=((bs.jawOpen||0)-jawSm)*.25;
  if(jawNode)jawNode.rotation.x=jawSm*.42;
- const op=pres*($('look').value==='x'?.55:.45);
+ const x=$('look').value==='x';
+ const op=pres*(x?.55:.45);
  for(const m of skullMats)m.uniforms.uOpacity.value=op;
- if(brain)brain.material.uniforms.uOpacity.value=pres*($('look').value==='x'?.2:.26);
+ if(brain)brain.material.uniforms.uOpacity.value=pres*(x?.5:.42);
+ if(eyeOrgans)eyeOrgans.traverse(o=>{if(o.material&&o.material.uniforms)o.material.uniforms.uOpacity.value=pres*(x?.55:.48);});
 }
 function updateHand(h,k){
  const a=hx[k];
  for(const b of h.bones){
   const p0=lm2world(a[2*b.a],a[2*b.a+1],new THREE.Vector3());
   const p1=lm2world(a[2*b.b],a[2*b.b+1],new THREE.Vector3());
-  const p=p0.clone().lerp(p1,b.t0);
-  const q=p0.clone().lerp(p1,b.t1);
-  const d=q.sub(p);
+  const d=p1.clone().sub(p0);
   if(d.lengthSq()<1e-9){b.mesh.visible=false;continue;}
   b.mesh.visible=true;
-  b.mesh.position.copy(p);
+  b.mesh.position.copy(p0).lerp(p1,.5); // منتصف العظمة
   b.mesh.quaternion.setFromUnitVectors(YAX,d.clone().normalize());
-  b.mesh.scale.setScalar(clamp(d.length()/b.L,.0001,50));
+  const s=clamp(d.length()/b.L,.0001,50);
+  b.mesh.scale.set(s*HAND_THICK,s,s*HAND_THICK);
  }
  const op=hp[k]*($('look').value==='x'?.5:.42);
  for(const m of h.mats)m.uniforms.uOpacity.value=op;
@@ -398,11 +488,20 @@ function loop(){
   if(hl&&(!alt||tick%2===1)){try{updateHands(hl.detectForVideo(video,tt+1));}catch(e){}}
  }
  pres=clamp(pres+(faceFound?.09:-.1),0,1);
- for(let k=0;k<2;k++)hp[k]=clamp(hp[k]+(hv[k]?.2:-.18),0,1);
+ for(let k=0;k<2;k++){
+  if(hv[k]){
+   const w=lm2world(hx[k][0],hx[k][1],new THREE.Vector3());
+   const m9=lm2world(hx[k][18],hx[k][19],new THREE.Vector3());
+   const span=w.distanceTo(m9); // 0→9: تصفية مقاس اليد الواقعي
+   if(span<.015||span>1.1)hv[k]=false;
+  }
+  hp[k]=clamp(hp[k]+(hv[k]?.2:-.18),0,1);
+ }
  if(skullReady&&$('cM').checked&&pres>.001)updateSkull();else for(const m of skullMats)m.uniforms.uOpacity.value=0;
  if($('cH').checked&&handReady)for(let k=0;k<2;k++)if(hp[k]>.001)updateHand(hands[k],k);
  else for(const h of hands)for(const m of h.mats)m.uniforms.uOpacity.value=0;
  drawLabels();
+ drawDots();
  composer.render();
  fc++;const t=performance.now();
  if(t-fpsT>1000){fps=Math.round(fc*1000/(t-fpsT));if(fps>0&&fps<20)alt=true;fc=0;fpsT=t;}
@@ -418,7 +517,7 @@ $('go').onclick=async()=>{
   const {FilesetResolver,FaceLandmarker,HandLandmarker}=await import('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs');
   const vision=await FilesetResolver.forVisionTasks('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm');
   const mk=d=>FaceLandmarker.createFromOptions(vision,{baseOptions:{modelAssetPath:'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task',delegate:d},
-   runningMode:'VIDEO',numFaces:1,outputFaceBlendshapes:true,outputFacialTransformationMatrixes:true,minFaceDetectionConfidence:.5,minFacePresenceConfidence:.5,minTrackingConfidence:.5});
+   runningMode:'VIDEO',numFaces:1,refineLandmarks:true,outputFaceBlendshapes:true,outputFacialTransformationMatrixes:true,minFaceDetectionConfidence:.5,minFacePresenceConfidence:.5,minTrackingConfidence:.5});
   try{fl=await mk('GPU');}catch(e){fl=await mk('CPU');}
   const mh=d=>HandLandmarker.createFromOptions(vision,{baseOptions:{modelAssetPath:'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task',delegate:d},runningMode:'VIDEO',numHands:2,minHandDetectionConfidence:.6,minHandPresenceConfidence:.6,minTrackingConfidence:.5});
   try{hl=await mh('GPU');}catch(e){try{hl=await mh('CPU');}catch(e2){hl=null;}}
@@ -449,6 +548,24 @@ function applyBright(){for(const m of xrayMatsAll)m.uniforms.uGain.value=+$('sB'
 $('vo').oninput=applyCam;$('sG').oninput=applyGlow;$('sB').oninput=applyBright;
 applyCam();applyGlow();applyBright();
 $('look').onchange=()=>{};
+
+/* إظهار نقاط MediaPipe فوق الفيديو للتحقق من التطابق */
+let showDots=false;
+$('dots').onclick=()=>{
+ showDots=!showDots;
+ $('dots').textContent=showDots?'إخفاء النقاط':'إظهار النقاط';
+ if(!showDots)pctx.clearRect(0,0,cv.clientWidth||innerWidth,cv.clientHeight||innerHeight);
+};
+function drawPoint(x,y,color,r){
+ const p=mp2screen(x,y);
+ pctx.beginPath();pctx.arc(p.x,p.y,r,0,Math.PI*2);pctx.fillStyle=color;pctx.fill();
+}
+function drawDots(){
+ pctx.clearRect(0,0,cv.clientWidth||innerWidth,cv.clientHeight||innerHeight);
+ if(!showDots)return;
+ if(faceInit)for(let i=0;i<478;i++)drawPoint(px[2*i],px[2*i+1],'rgba(130,215,255,.9)',1.6);
+ for(let k=0;k<2;k++)if(hp[k]>.05)for(let i=0;i<21;i++)drawPoint(hx[k][2*i],hx[k][2*i+1],'rgba(255,143,163,.95)',2.4);
+}
 </script>
 </body>
 </html>
